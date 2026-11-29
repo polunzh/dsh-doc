@@ -1,9 +1,9 @@
 import { createServer } from "node:http";
-import { readFileSync, existsSync } from "node:fs";
-import { join, extname } from "node:path";
+import { readFileSync, existsSync, statSync } from "node:fs";
+import { join, extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("..", import.meta.url));
+const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -15,17 +15,36 @@ const MIME = {
 };
 
 export function startServer(port = 0) {
-  return new Promise((resolve, reject) => {
+  return new Promise((resolvePromise, reject) => {
     const server = createServer((req, res) => {
-      const url = new URL(req.url, `http://${req.headers.host}`);
-      let filePath = join(root, url.pathname.replace(/^\//, ""));
+      let url;
+      try {
+        url = new URL(req.url, `http://${req.headers.host || "127.0.0.1"}`);
+      } catch {
+        res.writeHead(400, { "content-type": "text/plain" });
+        res.end("Bad Request");
+        return;
+      }
+      let filePath = resolve(root, url.pathname.replace(/^\//, ""));
       if (url.pathname === "/" || url.pathname === "/preview" || url.pathname === "/preview/") {
         filePath = join(root, "preview", "index.html");
       }
-      if (existsSync(filePath)) {
-        const ext = extname(filePath).toLowerCase();
-        res.writeHead(200, { "content-type": MIME[ext] || "application/octet-stream" });
-        res.end(readFileSync(filePath));
+      if (!filePath.startsWith(root + sep)) {
+        res.writeHead(403, { "content-type": "text/plain" });
+        res.end("Forbidden");
+        return;
+      }
+      try {
+        if (existsSync(filePath) && statSync(filePath).isFile()) {
+          const data = readFileSync(filePath);
+          const ext = extname(filePath).toLowerCase();
+          res.writeHead(200, { "content-type": MIME[ext] || "application/octet-stream" });
+          res.end(data);
+          return;
+        }
+      } catch {
+        res.writeHead(500, { "content-type": "text/plain" });
+        res.end("Internal Server Error");
         return;
       }
       res.writeHead(404, { "content-type": "text/plain" });
@@ -33,7 +52,7 @@ export function startServer(port = 0) {
     });
     server.listen(port, "127.0.0.1", () => {
       const addr = server.address();
-      resolve({ server, port: addr.port });
+      resolvePromise({ server, port: addr.port });
     });
     server.on("error", reject);
   });

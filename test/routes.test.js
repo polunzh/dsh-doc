@@ -7,7 +7,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -446,6 +446,38 @@ test("未知路由返回 404，越权请求返回 401", async () => {
     const denied = await call(routes[0].handler, "GET", "/dsh-doc/api/status");
     assert.equal(denied.statusCode, 403);
     rmSync(home, { recursive: true, force: true });
+  } finally {
+    app.cleanup();
+  }
+});
+
+test("POST /print：拒绝路径穿越与非 UUID 的渲染 id", async () => {
+  const app = await boot();
+  try {
+    // 在 workDir 上级放一个真实 PDF，验证即使文件存在也会被严格 UUID 校验拦下
+    const base = join(app.home, "storages", "dsh-doc");
+    mkdirSync(join(base, "work"), { recursive: true });
+    writeFileSync(join(base, "secret.pdf"), "%PDF-1.4\n%%EOF\n");
+
+    for (const id of ["../secret", "../../etc/passwd", "not-a-uuid", "-d", ""]) {
+      const res = await call(app.handler, "POST", "/dsh-doc/api/print", { id });
+      assert.equal(res.statusCode, 400, `id=${id} 应被拒绝`);
+      assert.match(String(res.payload?.error), /No rendered PDF/i);
+    }
+  } finally {
+    app.cleanup();
+  }
+});
+
+test("GET /job：拒绝带参数注入特征或非法字符的 queue", async () => {
+  const app = await boot();
+  try {
+    for (const queue of ["-a", "--help", "-o", "bad;queue", "bad queue/1"]) {
+      const url = `/dsh-doc/api/job?queue=${encodeURIComponent(queue)}&id=job-1`;
+      const res = await call(app.handler, "GET", url);
+      assert.equal(res.statusCode, 400, `queue=${queue} 应被拒绝`);
+      assert.match(String(res.payload?.error), /Invalid print queue/i);
+    }
   } finally {
     app.cleanup();
   }
